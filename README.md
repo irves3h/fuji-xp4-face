@@ -1,6 +1,15 @@
 # fuji-xp4-face
 
-复刻富士XP4人脸检测流程，提供图片／视频检测CLI，以及可接入GFX100S固件的人脸、人眼优化C代码。
+复刻富士XP4人脸检测流程，提供图片／视频检测CLI，以及人脸、人眼优化C代码。
+
+**面向采用X-Processor 4的富士机型，提供可复用的检测算法、优化策略和固件适配参考。** 以GFX100S 2.13为现有实现样例，同代机型开发者可复用XP4检测复刻、AF三窗补搜、眼搜索优化及评测工具，再按目标固件适配分类表、输入格式、函数接点和内存布局。
+
+可作为适配参考的同代XP4机型：
+
+| 系列 | 机型，链接为富士官方处理器规格或介绍 |
+|---|---|
+| X系列 | [X-T3、X-T30、X-Pro3](https://www.fujifilm-x.com/en-gb/special/masters_of_microsite/masters_of_design.php)、[X-T4](https://www.fujifilm.com.hk/news/n20200428_1.pdf#page=5)、[X100V](https://www.fujifilm-x.com/en-us/news/introducing-the-fujifilm-x100v/)、[X-T30 II](https://www.fujifilm-x.com/global/products/cameras/x-t30-ii/)、[X-E4](https://www.fujifilm-x.com/en-us/news/fujifilm-announces-new-fujifilm-x-e4-mirrorless-camera/)、[X-S10](https://www.fujifilm-x.com/en-ph/news/fujifilm-introduces-x-s10-mirrorless-digital-camera/) |
+| GFX系列 | [GFX100](https://www.fujifilm-x.com/en-gb/special/masters_of_microsite/masters_of_design.php)、[GFX100S](https://www.fujifilm-x.com/en-us/products/cameras/gfx100s/)、[GFX50S II](https://www.fujifilm-x.com/global/products/cameras/gfx50s-ii/) |
 
 ## 优化了什么
 
