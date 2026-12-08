@@ -2,6 +2,7 @@
 /artifacts/
 /models/*/
 /inputs/
+/AGENTS.md
 __pycache__/
 *.pyc
 *.dat

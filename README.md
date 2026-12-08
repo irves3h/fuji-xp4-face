@@ -1,76 +1,74 @@
 # fuji-xp4-face
 
-XP4人脸检测单元的行为级复刻、模拟器接口，以及GFX100S人脸／人眼优化源码。提供独立Rust库和CLI，可处理图片、视频、灰度及YYUV输入，适合研究原厂检测机制、比较参数和开发机内优化。
+复刻富士XP4人脸检测流程，提供图片／视频检测CLI，以及可接入GFX100S固件的人脸、人眼优化C代码。
 
-## 开始使用
+## 优化了什么
 
-基础依赖：Rust工具链、Python 3标准库。图片／视频解码另使用PATH中的FFmpeg；灰度、YYUV回放由Rust直接读取。
+| 部分 | 做法 | 对应代码 |
+|---|---|---|
+| 人脸发现 | 调整姿态搜索和检测输入的亮度、Gamma、相位；跟踪时保持成功配置 | [输入策略](strategies/native_xp4_170.c) |
+| 小脸补搜 | 围绕AF点选择三档裁切，放大后交给原厂检测器；检出后保持当前窗口跟踪 | [AF三窗调度](strategies/native_xp4_af3_live.c) |
+| 候选利用 | A/C分类表门槛调整，以及原厂空候选池的DMA评分余量补救 | [模型准备](tools/prepare_model.py)、[空槽补救](firmware/native_xp4_empty_rescue.c) |
+| 缺眼补搜 | 36工作窗搜索后，仅对缺失眼追加40窗搜索 | [眼搜索范围](firmware/native_eye_window36.c) |
+| 眼搜索提速 | 复用旋转与坐标计算、零滚转直接采样，使用轻量整数模型辅助选择眼区域 | [眼采样与排序](firmware/native_eye_flow.c) |
+
+机内接入沿用原厂人脸／人眼开关、自动／左眼／右眼选择，以及AF和镜头控制。
+
+```mermaid
+flowchart LR
+    image["当前检测帧"] --> search["全图搜索／AF附近三窗补搜"]
+    search --> face["原厂XP4找脸与确认"]
+    face --> map["局部坐标回映原图"]
+    map --> eye["眼搜索优化"]
+    eye --> af["原厂选眼与AF"]
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef change fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef stock fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class image input
+    class search,map,eye change
+    class face,af stock
+```
+
+## 电脑评测结果
+
+人脸使用3226张WIDER FACE图，每图40次请求，AF点设在标注目标附近；对照原厂策略与190＋AF三窗组合，运行XP4复刻评分和原厂ARM后处理。人眼使用固定200张人脸、347只可见眼，执行原厂与优化后的ARM搜索代码。
+
+| 指标 | 原厂基线 | 优化组合 |
+|---|---:|---:|
+| 检出人脸的图片数／3226 | 1430 | 2288 |
+| 人脸正确发布比例 | 85.93% | 79.50% |
+| 找到眼点数／347 | 288 | 313 |
+| 标注眼落入AF区域／347 | 247 | 262 |
+| 眼搜索总ARM指令／百万 | 139.55 | 46.63 |
+| 双眼搜索中位耗时／ms | 0.306 | 0.053 |
+
+眼搜索耗时来自QEMU Cortex-A7环境，范围为给定脸框后的双眼搜索核。人脸优化增加了检出覆盖，误报也有所增加。
+
+## 怎么运行
+
+准备Rust、Python 3和FFmpeg，以及GFX100S 2.13原厂 `GXUP0004.DAT`。模型提取使用Python标准库，图片／视频由FFmpeg解码。
 
 ```powershell
 cargo build --release --locked
 python tools/prepare_model.py --dat "原厂固件目录/GXUP0004.DAT"
-cargo run --release -- --input "素材目录/照片.jpg" --workers 4
-cargo run --release -- --input "素材目录/视频.mp4" --fps 5 --limit 100 --workers 4 --output artifacts/video.jsonl
+cargo run --release -- --input "照片.jpg" --workers 4
+cargo run --release -- --input "视频.mp4" --fps 5 --limit 100 --workers 4 --output artifacts/video.jsonl
 ```
 
-模型准备支持初代GFX100S 2.13，四线程解析分类表及60种姿态／倾角路由，生成本地的 `models/stock/model.json` 和 `banks.bin`。生成目录由Git忽略。用户提供的原厂DAT只读，图像素材路径由命令行指定。
+CLI运行独立Rust人脸检测，输出候选、脸框和分阶段耗时。生成的模型与结果保存在本地 `models/`、`artifacts/`。
 
-默认请求执行640×480单次完整搜索，覆盖五姿态和十二倾角；原厂连续发现、确认与跟踪由模拟器中的固件或独立调度模块提供。
-
-## 包含什么
-
-| 目录 | 内容 |
-|---|---|
-| `src/` | Rust定点预处理、特征评分、级联扫描、候选和脸记录整理；CLI与库共用实现 |
-| `strategies/` | 190主链输入策略、AF三窗连续调度与流式裁切缩放 |
-| `firmware/` | GFX100S原厂任务接入、几何回映、空槽补救、36窗缺眼补搜、快速眼采样与区域排序 |
-| `integrations/gfx100s-emulator/` | v0.3.1模拟器的XP4 MMIO、DMA和两阶段完成接口 |
-| `tools/` | 标准库模型导出、C／ARM构建、模拟器适配构建及结果对照 |
-| `configs/` | 固件布局、几何参数、运行模块参数和自研眼排序模型 |
-
-```mermaid
-flowchart TD
-    dat["用户提供原厂DAT"] --> export["Python标准库提取\n原表或A/C门槛−48"]
-    export --> model["本地模型数据"]
-    media["图片／视频／YYUV"] --> cli["Rust库与CLI"]
-    model --> cli
-    cli --> output["候选、脸框、分阶段耗时"]
-    model --> hardware["模拟器XP4接口\nMMIO→评分→16槽／DMA→中断"]
-    hardware --> stock["固件继续确认、跟踪\n眼搜索、选眼与AF"]
-    c["可选C优化模块"] --> stock
-    classDef data fill:#dbeafe,stroke:#2563eb,color:#172554
-    classDef compute fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef result fill:#dcfce7,stroke:#16a34a,color:#14532d
-    class dat,model,media data
-    class export,cli,hardware,c compute
-    class output,stock result
-```
-
-## 对比与优化
-
-保持默认模型作为基线，另生成A/C表门槛放宽48的候选：
+选择A/C门槛放宽48的模型：
 
 ```powershell
-python tools/prepare_model.py --dat "原厂固件目录/GXUP0004.DAT" --profile ac48 --output models/ac48
-cargo run --release -- --model models/ac48/model.json --input "素材目录" --workers 4 --output artifacts/ac48.json
+python tools/prepare_model.py --dat "原厂固件目录/GXUP0004.DAT" --profile ac48
+cargo run --release -- --model models/ac48/model.json --input "照片.jpg" --workers 4
 ```
 
-CLI还支持 `--manifest jobs.json` 逐帧覆盖原厂请求、输入增益、几何、权重和门槛；格式见 [输入与输出](docs/接口与构建.md)。`--processes 4` 可选择四个常驻计算进程。
+## 源码怎么用
 
-眼搜索固定200脸、347只可见眼的已有研究结果：原厂288点，36窗补搜与快速采样组合313点；参考眼落AF区域247→262，ARM指令量139.55百万→46.63百万。计时与版本范围见 [验证记录](docs/验证记录.md)。
+- `src/`：独立Rust检测库与CLI。
+- `strategies/`：输入策略、AF三窗状态机和裁切缩放C代码。
+- `firmware/`：原厂任务接入、脸眼坐标回映及眼搜索优化C代码。
+- `integrations/`：GFX100S模拟器的XP4寄存器、DMA及中断适配。
 
-AF三窗连续调度位于 `native_xp4_af3_live.*`，配合原厂发现、确认、跟踪和掉检反馈选择全图或局部输入。
-
-## 本地验证
-
-```powershell
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-python tools/verify.py
-```
-
-验证工具生成四种灰度输入，分别通过四线程和四进程执行，比较完整候选、种子及脸记录。另支持显式传入外部素材清单和独立参考结果。
-
-C调度库、ARM对象和模拟器覆盖JAR使用显式工具链参数构建，步骤见 [接口与构建](docs/接口与构建.md)。机内模块由现有GFX100S固件工程完成接点安装、链接、SD装载与功能合成。
-
-项目来源与许可见 [UPSTREAM.md](UPSTREAM.md)，工作区提取记录及检查清单见 [验证记录](docs/验证记录.md)。
+其他机型可复用三窗与缩放算法，并适配检测输入、AF区域、完成反馈、历史状态和坐标回映。具体入口及编译方法见 [开发与适配](docs/开发与适配.md)，来源和许可见 [UPSTREAM.md](UPSTREAM.md)。
