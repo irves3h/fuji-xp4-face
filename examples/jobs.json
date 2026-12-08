@@ -1,0 +1,11 @@
+{
+  "jobs": [
+    {
+      "id": "example-001",
+      "source_id": "photos",
+      "path": "inputs/photo.jpg",
+      "width": 640,
+      "height": 480
+    }
+  ]
+}

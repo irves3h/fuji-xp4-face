@@ -1,0 +1,17 @@
+[package]
+name = "xp4-face"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-2.0-only"
+description = "XP4人脸检测单元行为复刻与研究工具"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace]

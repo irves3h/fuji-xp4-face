@@ -1,0 +1,8 @@
+{
+  "description": "GFX100S 2.13研究布局的日志与工作区链接参数",
+  "defines": [
+    "GFX_AF3_LOG_EMIT=8954256u",
+    "GFX_AF3_REQUEST_ID=76609848u",
+    "GFX_AF3_DATA_ADDRESS=76742656u"
+  ]
+}
