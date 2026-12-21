@@ -1,6 +1,12 @@
 {
-  "description": "GFX100S 2.13研究布局的日志与工作区链接参数",
+  "description": "v34 迁移前 ARM 模块编译参数",
   "defines": [
+    "GFX_AF3_FOURTH",
+    "GFX_EYE_RING=76574812u",
+    "GFX_EYE_CURSOR=76574808u",
+    "GFX_EYE_BEGIN=76609860u",
+    "GFX_EYE_END=76609864u",
+    "GFX_AF3_REARM",
     "GFX_AF3_LOG_EMIT=8954256u",
     "GFX_AF3_REQUEST_ID=76609848u",
     "GFX_AF3_DATA_ADDRESS=76742656u"

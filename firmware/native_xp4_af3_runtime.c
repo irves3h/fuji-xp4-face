@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /* 中文类说明：把190主链与AF三窗接入原厂fdet任务，分别持有搜索历史、定时器和当前帧输入。 */
 #include "native_xp4_170.h"
 #include "native_xp4_af3_live.h"
@@ -75,14 +75,29 @@ static void context_unlock(void) {
     ((af3_u32 (*)(af3_u32))0x012B6884)(0x91);
 }
 
+static void trust_reset(void);
+#ifdef GFX_AF3_FOURTH
+#include "native_xp4_scene.h"
+static void reset_fourth(void);
+static void fourth_publish(const af3_u8 *out);
+#endif
+#ifdef GFX_AF3_REARM
+    #include "native_xp4_recovery.h"
+#endif
 /* 方法说明：在原厂fdet初始化结束后建立本模块状态，输入和历史缓冲随后按首次使用填充。 */
 af3_u32 gfx_af3_native_init(void) {
     af3_u32 result=((af3_u32 (*)(void))0x025AA398)();
     Af3Runtime *s=&gfx_af3_runtime;
-    gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);
+    gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);trust_reset();
     gfx_af3_resize_init(s->resize_work);
     s->context_ready=0;s->active_lane=0;s->pending=0;s->requests=0;s->raw=0;s->sdk=0;
     gfx_af3_disabled_seen=0;gfx_af3_source_address=0;
+#ifdef GFX_AF3_FOURTH
+    scene.ready=scene.active=scene.release=scene.completed=0;
+#endif
+#ifdef GFX_AF3_REARM
+    restart_recovery();
+#endif
     s->budget=0;s->switches=0;s->main_requests=0;s->local_requests=0;s->feedback_busy=0;
     s->local_policy.discovery_done=0;s->local_policy.force_full_next=0;
     for (af3_u32 i=0;i<2;++i) {
@@ -127,7 +142,14 @@ static void switch_context(af3_u32 lane,af3_u32 new_local) {
 /* 方法说明：接受当前请求时读取真实AF区域，先切换对应历史，再由原厂生成请求。 */
 void gfx_af3_native_accept(const af3_u8 *descriptor) {
     Af3Runtime *s=&gfx_af3_runtime;GfxAf3Area area;
+#ifdef GFX_AF3_FOURTH
+    if(gfx_af3_disabled_seen || !BYTE(0x01C982B7))scene.ready=scene.active=scene.release=scene.completed=0;
+    /* 仅消费上次完成时记录的切换，提交前不访问图像。 */
+    unsigned changed=scene.release;scene.release=0;
+    if (changed || gfx_af3_disabled_seen) {
+#else
     if (gfx_af3_disabled_seen) {
+#endif
         if (s->active_lane) switch_context(0,0);
         context_lock();
         if (s->context_ready) context_copy(s->initial,1);
@@ -138,13 +160,20 @@ void gfx_af3_native_accept(const af3_u8 *descriptor) {
         }
         WORD(DRIVER+0x10)=0;BYTE(DRIVER+0x14)=0;
         context_unlock();
-        gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);
+        gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);trust_reset();
         s->plan.local=0;s->pending=0;gfx_af3_disabled_seen=0;
     }
     gfx_af3_native_area(&area);
     af3_u32 was_open=s->live.local_open;
+#ifdef GFX_AF3_REARM
+    if(!s->live.schedule.enabled || s->live.schedule.center_x!=(af3_i32)(area.center_x<<16) ||
+       s->live.schedule.center_y!=(af3_i32)(area.center_y<<16) || s->live.schedule.area_width!=area.width)restart_recovery();
+#endif
     gfx_af3_live_next(&s->live,BYTE(0x01C982B7),area.center_x<<16,area.center_y<<16,area.width,&s->plan);
-    if (!s->context_ready) trace(163,0x01900003u,48,GFX_AF3_DATA_ADDRESS,sizeof(*s));
+#ifdef GFX_AF3_FOURTH
+    was_open=scene_plan(s,was_open);
+#endif
+    if (!s->context_ready) trace(163,0x02100003u,48,GFX_AF3_DATA_ADDRESS,sizeof(*s));
     switch_context(s->plan.local,s->plan.local && !was_open);
     s->base_scalar=*(const u16 *)(descriptor+0x16);
     s->pending=0;
@@ -176,15 +205,29 @@ static af3_u32 route_budget(const af3_u8 *request) {
     return cells*poses*rolls;
 }
 
+#include "native_xp4_trust.h"
+#ifdef GFX_AF3_FOURTH
+#include "native_xp4_fourth.h"
+#endif
+
 /* 方法说明：原厂请求生成后接入190输入策略或局部发现，当前帧地址仍由原调用方提供。 */
 void gfx_af3_native_prepare(af3_u8 *request) {
     Af3Runtime *s=&gfx_af3_runtime;const af3_u8 *input=(const af3_u8 *)(*(af3_u32 *)(request+136));
     gfx_af3_source_address=(af3_u32)input;
-    s->phase_x=0;s->phase_y=0;
+    s->phase_x=0;s->phase_y=0;trust.retry=0;
     u16 scalar;
     if (s->plan.local) {
         s->full_request[0]=request[0];*(af3_u32 *)(s->full_request+8)=*(af3_u32 *)(request+8);
+#ifdef GFX_AF3_REARM
+    unsigned discovery=!s->local_policy.discovery_done || s->local_policy.force_full_next;
+#endif
         gfx_af3_local_prepare(&s->local_policy,request,s->full_request);
+#ifdef GFX_AF3_REARM
+    if(recovery.again && discovery)request[1]=1;
+#ifdef GFX_AF3_FOURTH
+    if(scene.active && scene.probe && discovery)request[1]=1;
+#endif
+#endif
         gfx_af3_resize(input,1,&s->plan,s->resize_work,s->local_input,1);
         *(af3_u32 *)(request+136)=(af3_u32)s->local_input;clean_input(s->local_input);scalar=256;
         ++s->local_requests;
@@ -194,7 +237,25 @@ void gfx_af3_native_prepare(af3_u8 *request) {
             position=BYTE(0x03AD6DB0);
             for (af3_u32 i=0;i<stage;++i) {af3_u32 dwell=BYTE(0x03ADEC27+i);position+=dwell ? dwell : 1;}
         }
+        unsigned confirming=s->main_policy.remaining;
+#ifdef GFX_AF3_REARM
+    release_stale_tone(&s->main_policy);
+#endif
         gfx_170_prepare(&s->main_policy,request,stage,position,s->base_scalar);
+        trust_prepare(&s->main_policy,request,confirming,input);
+#ifdef GFX_AF3_FOURTH
+        /* 原厂阶段4也可能连续空扫，换图后以本轮实际发布和复核状态为准。 */
+        if(scene.active && !confirming && !trust.seen && !trust.retry){
+            unsigned age=scene.age;
+            if(age>=2 && age<=5){
+                s->main_policy.last_tone=age<4?6:age==4?13:7;
+                s->main_policy.phase_x=age<4?2:age==4?0:3;
+                s->main_policy.phase_y=age==5?3:2;
+            }
+            /* 空扫时只保留已有的一种姿态，继续执行原厂完成回调。 */
+            if(age>=7 && scene.idle>=4 && age%3 && request[1])request[1]&=-request[1];
+        }
+#endif
         scalar=(u16)s->main_policy.scalar;s->phase_x=s->main_policy.phase_x;s->phase_y=s->main_policy.phase_y;
         if (s->main_policy.last_tone) {
             gfx_170_transform(input,1,s->main_input,1,s->main_policy.last_tone);
@@ -215,6 +276,11 @@ void gfx_af3_native_phase(void) {
         af3_u32 x=0xFFF7C33Cu+i*20,y=0xFFF7C340u+i*20;
         WORD(x)=(WORD(x)&~0x3FFFFu)|(((WORD(x)&0x3FFFFu)+s->phase_x*256)&0x3FFFFu);
         WORD(y)=(WORD(y)&~0x1FFFFu)|(((WORD(y)&0x1FFFFu)+s->phase_y*256)&0x1FFFFu);
+        if(i<12 && !s->plan.local) {
+            trust.geometry[i][0]=WORD(x-4)&65535;
+            trust.geometry[i][1]=WORD(x)&0x3ffff;
+            trust.geometry[i][2]=WORD(y)&0x1ffff;
+        }
     }
 }
 
@@ -253,6 +319,10 @@ void gfx_af3_native_map_eye_descriptor(af3_u8 *record) {
 af3_u32 gfx_af3_native_box(af3_u32 mode,const void *viewport,const af3_u8 *record,void *output) {
     af3_u32 copy[18];af3_u8 *bytes=(af3_u8 *)copy;
     for (af3_u32 i=0;i<72;++i) bytes[i]=record[i];
+    /* 按投影前的中心和尺寸识别候选，视口变化不会串框。 */
+    volatile unsigned sdk_base=ranges[6].address; /* 保留可迁移的正地址常量。 */
+    unsigned i=((unsigned)output-sdk_base-4)/72;
+    if(i<10){trust.key[i][0]=copy[0];trust.key[i][1]=copy[1];trust.key[i][2]=copy[5];}
     gfx_af3_native_map_face(bytes);
     return ((af3_u32 (*)(af3_u32,const void *,const void *,void *))0x025B0464)(mode,viewport,copy,output);
 }
@@ -267,6 +337,14 @@ void gfx_af3_native_complete(void) {
     if (s->plan.local) gfx_af3_local_feedback(&s->local_policy,s->raw,s->budget);
     else gfx_170_feedback(&s->main_policy,(const af3_u8 *)REQUEST,s->raw,s->sdk);
     gfx_af3_live_feedback(&s->live,s->raw,s->sdk,s->budget);s->pending=0;
+#ifdef GFX_AF3_REARM
+    if(!s->plan.local)feedback_trial(&s->main_policy,s->raw,s->sdk,s->budget);
+    resume_window(&s->live,s->sdk,s->budget);
+#endif
+#ifdef GFX_AF3_FOURTH
+    if(!gfx_af3_disabled_seen)scene_result(s);
+    fourth_feedback(s);
+#endif
     trace(161,WORD(GFX_AF3_REQUEST_ID),s->raw|(s->sdk<<8)|(s->active_lane<<16),
           s->budget,s->live.main_misses|(s->live.local_misses<<16));
 }
@@ -274,9 +352,12 @@ void gfx_af3_native_complete(void) {
 /* 方法说明：原厂取消已经结束且脸检测关闭时，归还主链历史并重置下一次开启的调度。 */
 void gfx_af3_native_cancelled(void) {
     Af3Runtime *s=&gfx_af3_runtime;
+#ifdef GFX_AF3_FOURTH
+    reset_fourth();
+#endif
     if (!BYTE(0x01C982B7)) {
         if (s->active_lane) switch_context(0,0);
-        gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);
+        gfx_af3_live_reset(&s->live);gfx_170_reset(&s->main_policy);trust_reset();
         s->plan.local=0;s->pending=0;
         trace(164,s->requests,0,s->main_requests,s->local_requests);
     }

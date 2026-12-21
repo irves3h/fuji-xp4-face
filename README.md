@@ -11,6 +11,10 @@
 | X系列 | [X-T3、X-T30、X-Pro3](https://www.fujifilm-x.com/en-gb/special/masters_of_microsite/masters_of_design.php)、[X-T4](https://www.fujifilm.com.hk/news/n20200428_1.pdf#page=5)、[X100V](https://www.fujifilm-x.com/en-us/news/introducing-the-fujifilm-x100v/)、[X-T30 II](https://www.fujifilm-x.com/global/products/cameras/x-t30-ii/)、[X-E4](https://www.fujifilm-x.com/en-us/news/fujifilm-announces-new-fujifilm-x-e4-mirrorless-camera/)、[X-S10](https://www.fujifilm-x.com/en-ph/news/fujifilm-introduces-x-s10-mirrorless-digital-camera/) |
 | GFX系列 | [GFX100](https://www.fujifilm-x.com/en-gb/special/masters_of_microsite/masters_of_design.php)、[GFX100S](https://www.fujifilm-x.com/en-us/products/cameras/gfx100s/)、[GFX50S II](https://www.fujifilm-x.com/global/products/cameras/gfx50s-ii/) |
 
+## v34 换人重捕
+
+新增第四窗眼点辅助找脸、弱候选筛选和场景切换恢复。离线跟踪状态下快速换图命中从 15/24 提升至 23/24，视频中断从 27 次增加到 32 次。[测试结果与逐段数据](docs/v34.md)
+
 ## 优化了什么
 
 | 部分 | 做法 | 对应代码 |
@@ -38,7 +42,7 @@ flowchart LR
     class face,af stock
 ```
 
-## 电脑评测结果
+## 早期全图与 AF 三窗电脑评测
 
 人脸对照原厂策略与全图优化＋AF三窗组合，运行XP4复刻评分和原厂ARM后处理，AF点固定在标注目标附近。Cos照片200张，每张80次请求；Cos基准视频44个片段、每段40个采样帧，其中38段有脸、6段无脸。另用3226张WIDER FACE图，每图40次请求，验证通用人脸覆盖。
 

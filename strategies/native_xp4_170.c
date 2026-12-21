@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /* 中文类说明：将已评测170主链的固定策略移植为无堆、定点C代码，原厂继续生成基础请求。 */
 #include "native_xp4_170.h"
 #include "native_xp4_170_lut.h"
@@ -36,7 +36,7 @@ void gfx_170_prepare(Gfx170State *s,af3_u8 *request,af3_u32 stage,af3_i32 positi
     s->scalar=(scalar*s->last_factor)>>8;if (s->scalar>4095) s->scalar=4095;
     s->last_tone=!s->last_cold ? s->tracking_tone : s->unpublished<6 ? 0 : tones[((s->unpublished-6)/3)%13];
     s->phase_x=s->last_tone==5 || s->last_tone==6 ? 2 : s->last_tone==7 ? 3 : 0;
-    s->phase_y=s->last_tone==6 ? 2 : s->last_tone==7 ? 3 : 0;
+    s->phase_y=s->last_tone==13 || s->last_tone==6 ? 2 : s->last_tone==7 ? 3 : 0;
 }
 /* 方法说明：按原始候选及SDK数量更新四次确认和成功输入保持。 */
 void gfx_170_feedback(Gfx170State *s,const af3_u8 *request,af3_u32 raw,af3_u32 sdk) {
@@ -94,8 +94,8 @@ static __attribute__((always_inline)) inline af3_u32 color_pixel(const af3_u8 *s
 void gfx_170_transform(const af3_u8 *source,af3_u32 format,af3_u8 *output,af3_u32 output_format,af3_u32 tone) {
     if (tone>=1 && tone<=4) {
         const af3_u8 *lut=gfx_170_gamma[tone-1];TRANSFORM_LOOP(lut[y_at(source,format,x,y)]);
-    } else if (tone>=5 && tone<=7) {
-        af3_u32 dx=tone==7 ? 3 : 2,dy=tone==5 ? 0 : tone==6 ? 2 : 3;
+    } else if ((tone>=5 && tone<=7) || tone==13) {
+        af3_u32 dx=tone==13 ? 0 : tone==7 ? 3 : 2,dy=tone==5 ? 0 : tone==7 ? 3 : 2;
         TRANSFORM_LOOP(y_at(source,format,x+dx<640 ? x+dx : 639,y+dy<480 ? y+dy : 479));
     } else if (tone==8) {TRANSFORM_LOOP(color_pixel(source,format,x,y,8));}
     else if (tone==9) {TRANSFORM_LOOP(color_pixel(source,format,x,y,9));}

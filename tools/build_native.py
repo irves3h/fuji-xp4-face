@@ -53,7 +53,8 @@ def build(clang, target, output):
         def one(source):
             """方法说明：将一个ARM模块编译为独立对象，保留函数符号供后续链接。"""
             obj = output/(source.stem+'.o')
-            subprocess.run(common+['--target=armv7-none-eabi', '-mcpu=cortex-a7', '-marm', '-mfloat-abi=soft', *defines, '-c', str(source), '-o', str(obj)], check=True)
+            flags = ['-Os'] if source.name == 'native_xp4_af3_runtime.c' else []
+            subprocess.run(common+flags+['--target=armv7-none-eabi', '-mcpu=cortex-a7', '-marm', '-mfloat-abi=soft', *defines, '-c', str(source), '-o', str(obj)], check=True)
             return str(obj.relative_to(ROOT))
 
         with ThreadPoolExecutor(max_workers=4) as pool:
