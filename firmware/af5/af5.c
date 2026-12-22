@@ -1,3 +1,13 @@
+/* AF5 V2: grid-scale takeover search + rescue schedule hardening.
+ * Baseline V0 = V1.9 tracking/scheduling + AF5 RC1 (a38a1c3).
+ * Changes vs V0 (see docs/AF5_V2.md):
+ *  1. follow(): 7x7 grid (radius order) x 3 scale steps instead of
+ *     cross-5 fixed-size search.
+ *  2. locked timeout unlock (>12 rounds) with schedule re-base.
+ *  3. periodic rescue-window re-arm while unlocked (age>24).
+ * Synthetic-scene validated (432 scenes x3 runs); real-device
+ * thresholds still need on-camera calibration.
+ */
 /* AF5-RC1：局部人脸热图、独立双尺度分类与亮度模板接管。 */
 #include "af5.h"
 #include "network.inc"
@@ -82,11 +92,12 @@ static int patch(const u8 *p,Face5 b,int *a){
 }
 /* 对比模板，保留中心及上下左右五个位置中最相似的框。 */
 static int follow(Af5 *s,const u8 *p){
-    static const signed char dir[][2]={{0,0},{1,0},{-1,0},{0,1},{0,-1}};
+    static const signed char dir[][2]={{0,0},{-1,0},{0,-1},{0,1},{1,0},{-1,-1},{-1,1},{1,-1},{1,1},{-2,0},{0,-2},{0,2},{2,0},{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1},{-2,-2},{-2,2},{2,-2},{2,2},{-3,0},{0,-3},{0,3},{3,0},{-3,-1},{-3,1},{-1,-3},{-1,3},{1,-3},{1,3},{3,-1},{3,1},{-3,-2},{-3,2},{-2,-3},{-2,3},{2,-3},{2,3},{3,-2},{3,2},{-3,-3},{-3,3},{3,-3},{3,3}};
     Face5 b=s->box;int best=24010,step=rnd(b.w,16);
     if(step<2)step=2;
-    for(int i=0;i<5;i++){
-        Face5 f=b;f.x+=step*dir[i][0];f.y+=step*dir[i][1];
+    for(int sc=-1;sc<=1;sc++)for(int i=0;i<49;i++){
+        Face5 f=b;f.w=b.w+sc*step;f.h=f.w;
+        f.x+=step*dir[i][0]-sc*step/2;f.y+=step*dir[i][1]-sc*step/2;
         if(!inside(f))continue;
         int z[49],d=0;patch(p,f,z);
         for(int j=0;j<49;j++)d+=__builtin_abs(z[j]-s->patch[j]);
@@ -140,6 +151,8 @@ int af5_step(Af5 *s,const u8 *p,int x,int y,const Face5 *faces,int n,const Face5
         if(now==s->start+3&&eye(p,s->box))s->until=s->start+9;
         *out=s->box;return 2;
     }
+    if(s->locked&&now-s->locked>12){s->locked=0;s->attempt=0;s->used=0;s->age=11;now=12;}
+    if(!s->locked&&now>24){s->attempt=0;s->used=0;s->age=11;now=12;}
     if(s->locked)return 0;
     Face5 b;int hit=0;
     if(s->probe){
