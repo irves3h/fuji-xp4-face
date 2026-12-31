@@ -1,6 +1,13 @@
-/* AF5-RC1：局部人脸热图、独立双尺度分类与亮度模板接管。 */
+/* AF5-RC4：局部人脸热图、独立双尺度分类与亮度模板接管。 */
 #include "af5.h"
+/* ARMv7-A 使用四路点积，其余平台保留标量实现。 */
+#if defined(__arm__) && defined(__ARM_FEATURE_DSP) && !defined(AF5_SCALAR)
+#include "direct.h"
+#include "network_fast.inc"
+#define net net_fast
+#else
 #include "network.inc"
+#endif
 #include "heat.inc"
 
 /* 读取 YYUV 像素对中的亮度。 */
@@ -75,23 +82,61 @@ int af5_confirm(Af5 *s,const u8 *p,int x,int y,Face5 *out){
 }
 /* 7×7 亮度采样，乘 49 后减总和以移除整体亮度变化。 */
 static int patch(const u8 *p,Face5 b,int *a){
-    int sum=0,var=0;
+    int sum=0;unsigned var=0;
     for(int i=0;i<49;i++){a[i]=lum(p,b.x+b.w*(1+i%7)/8,b.y+b.h*(1+i/7)/8);sum+=a[i];}
     for(int i=0;i<49;i++){a[i]=49*a[i]-sum;var+=sq(a[i]);}
     return var>=100*49*49*49;
 }
-/* 对比模板，保留中心及上下左右五个位置中最相似的框。 */
+/* 在框内一次计算横向偏移，匹配时省略方差，超出最优差值提前停止。 */
+static int score(const Af5 *s,const u8 *p,Face5 f,int limit){
+    int off[7],z[49],sum=0,d=0;
+    for(int j=0;j<7;j++){
+        int x=f.x+f.w*(1+j)/8;
+        off[j]=2*(x&~1)+(x&1);
+    }
+    for(int i=0;i<7;i++){
+        const u8 *row=p+(f.y+f.h*(1+i)/8)*1280;
+        for(int j=0;j<7;j++){int v=row[off[j]];sum+=v;z[7*i+j]=v;}
+    }
+    for(int i=0;i<49&&d<limit;i++)d+=__builtin_abs(49*z[i]-sum-s->patch[i]);
+    return d;
+}
+/* 借鉴 XP4 PR #2 的网格与级联，在原生丢框且模板变化时才扩搜。 */
 static int follow(Af5 *s,const u8 *p){
-    static const signed char dir[][2]={{0,0},{1,0},{-1,0},{0,1},{0,-1}};
     Face5 b=s->box;int best=24010,step=rnd(b.w,16);
-    if(step<2)step=2;
-    for(int i=0;i<5;i++){
-        Face5 f=b;f.x+=step*dir[i][0];f.y+=step*dir[i][1];
-        if(!inside(f))continue;
-        int z[49],d=0;patch(p,f,z);
-        for(int j=0;j<49;j++)d+=__builtin_abs(z[j]-s->patch[j]);
-        if(d<best){s->box=f;best=d;}
-        if(d<7203)break;
+    /* 预测前馈一帧，限幅防变速过冲。 */
+    b.x+=s->vx>step?step:s->vx<-step?-step:s->vx;b.y+=s->vy>step?step:s->vy<-step?-step:s->vy;
+    for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++){
+#ifdef AF5_CASCADE
+        if(i&&j&&(i*i+j*j>5))continue; /* 级联选择分支：先十字后对角，运算约-84% */
+#endif
+        Face5 f=b;f.x+=step*i;f.y+=step*j;
+        if(!inside(f)||f.w<12)continue;
+        int d=score(s,p,f,best);
+        if(d<best){s->box=f;best=d;if(d<7203)return 1;}
+    }
+    Face5 c=s->box;
+    for(int sc=-1;sc<=1;sc++)for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+        Face5 f=c;f.w=c.w+sc*step;f.h=f.w;
+        f.x+=step*i-sc*step/2;f.y+=step*j-sc*step/2;
+        if(!inside(f)||f.w<12)continue;
+        int d=score(s,p,f,best);
+        if(d<best){s->box=f;best=d;if(d<7203)return 1;}
+    }
+    if(best>7203 && best<24010){
+        Face5 anchor=s->box;
+        for(int axis=0;axis<3;axis++){
+            for(int sign=-1;sign<=1;sign+=2){
+                Face5 f=anchor;
+                if(axis==0)f.x+=2*sign;
+                if(axis==1)f.y+=2*sign;
+                if(axis==2){f.x-=sign;f.y-=sign;f.w+=2*sign;f.h=f.w;}
+                if(!inside(f)||f.w<16)continue;
+                int diff=score(s,p,f,best);
+                if(diff<best){s->box=f;best=diff;}
+            }
+            anchor=s->box;
+        }
     }
     return best<24010;
 }
@@ -106,9 +151,82 @@ static int skin(const u8 *p,Face5 b){
     }
     return ok>=16&&tone>=7;
 }
+/* 遮挡后先比较局部亮度差，再对相似位置执行完整模板复核。 */
+static int recover(Af5 *s,const u8 *p){
+    Face5 b=s->box,chosen=b;
+    int step=rnd(b.w,16),best=15001;
+    if(step<2)step=2;
+    for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++){
+#ifdef AF5_CASCADE
+        if(i&&j&&(i*i+j*j>5))continue; /* 级联选择分支：先十字后对角，运算约-84% */
+#endif
+        Face5 f=b;f.x+=step*i;f.y+=step*j;
+        if(!inside(f)||f.w<12)continue;
+        int d=score(s,p,f,best);
+        if(d<best){best=d;chosen=f;}
+        if(best<7203)goto found;
+    }
+    if(best>7203){
+        int radius=step>6?18:3*step;
+        for(int i=-radius;i<=radius;i++)for(int j=-radius;j<=radius;j++){
+            Face5 f=b;f.x+=i;f.y+=j;
+            if(!inside(f))continue;
+            int diff=0;
+            for(int k=8;k<=40 && diff<3000;k+=8){
+                int y=f.y+f.h*(1+k/7)/8;
+                int delta=lum(p,f.x+f.w*(2+k%7)/8,y)-lum(p,f.x+f.w*(k%7)/8,y);
+                diff+=__builtin_abs(49*delta-s->patch[k+1]+s->patch[k-1]);
+            }
+            if(diff>=3000)continue;
+            int d=score(s,p,f,best);
+            if(d<best){best=d;chosen=f;}
+            if(best<7203)goto found;
+        }
+    }
+found:
+    /* 强模板匹配已是身份证据，肤色门只在弱匹配时防误报。 */
+    if(best>15000||(best>7203&&!skin(p,chosen)))return 0;
+    s->box=chosen;return 1;
+}
+
+void af5_set_verifier(Af5 *s,int (*v)(const unsigned char *,Face5)){s->verify=v;}
+int af5_eye_switch(Af5 *s,int left,int right){
+    int want=right>left?1:0;
+    if(want==s->eye_cur){s->eye_cand=want;s->eye_streak=0;return s->eye_cur;}
+    if(want!=s->eye_cand){s->eye_cand=want;s->eye_streak=1;}
+    else if(++s->eye_streak>=3){s->eye_cur=want;s->eye_streak=0;}
+    return s->eye_cur;
+}
+int af5_scurve_step(int cur,int target,int max_step){
+    int d=target-cur,a=d<0?-d:d;
+    if(a<=1)return target;
+    int step=a/2; if(step>max_step)step=max_step; if(step<1)step=1;
+    return cur+(d>0?step:-step);
+}
+int af5_queue_push(Af5Queue *q,int prio,int id){
+    if(q->n>=8)return 0;
+    int i=q->n++;
+    while(i>0&&q->prio[i-1]>prio){q->prio[i]=q->prio[i-1];q->id[i]=q->id[i-1];i--;}
+    q->prio[i]=prio;q->id[i]=id;return 1;
+}
+int af5_queue_pop(Af5Queue *q){
+    if(!q->n)return -1;
+    int id=q->id[0];
+    for(int i=1;i<q->n;i++){q->prio[i-1]=q->prio[i];q->id[i-1]=q->id[i];}
+    q->n--;return id;
+}
+/* 抖动治理：输出框 EMA（alpha 1/2），阶跃延迟为已知代价。 */
+static Face5 smooth_box(Af5 *s,Face5 b){
+    if(!s->smooth){s->sx=b.x;s->sy=b.y;s->smooth=1;}
+    s->sx=af5_scurve_step(s->sx,(s->sx+b.x)/2,64);
+    s->sy=af5_scurve_step(s->sy,(s->sy+b.y)/2,64);
+    b.x=s->sx;b.y=s->sy;return b;
+}
 /* 重置请求生命周期，保留激活缓冲供下一次覆盖。 */
 void af5_reset(Af5 *s,int x,int y){
+    s->valid=s->miss=s->tries=s->contrast=s->still=0;
     s->start=s->age=s->seen=s->locked=s->until=s->near=s->used=s->probe=s->attempt=0;
+    s->vx=s->vy=s->armed=s->eye_streak=s->smooth=0;
     s->ax=x;s->ay=y;
 }
 /* 单帧接管。原生观测优先，丢脸仅短时接续，局部弱峰须经眼位复核。 */
@@ -126,21 +244,45 @@ int af5_step(Af5 *s,const u8 *p,int x,int y,const Face5 *faces,int n,const Face5
     if(best>=0){
         Face5 b=faces[best];
         s->near=s->near&&overlap(s->box,b,40)?s->near+1:1;
+        /* 连续相同的上游坐标可能是历史框，避免用背景重建模板。 */
+        s->still=s->near>1 && b.x==s->box.x && b.y==s->box.y && b.w==s->box.w?s->still+1:0;
+        s->vx=b.x-s->box.x;s->vy=b.y-s->box.y;s->smooth=0;
         s->box=b;s->locked=now;s->probe=s->until=0;
-        if(!s->start && s->near<5 && (dist<=4*28*28||100*dist<=121*sq(b.w)) && skin(p,b) && (s->near>=2||eye(p,b)==2) && patch(p,b,s->patch)){
-            s->until=now+5;
+        s->miss=s->tries=s->contrast=0;
+        if(s->near==1||s->still>=24)s->valid=0;
+        if(s->still<4 && (s->near<=4 || !(s->near%8)) &&
+           (dist<=4*28*28||100*dist<=121*sq(b.w)) && skin(p,b) &&
+           (s->near>=2||eye(p,b)==2)){
+            s->valid=patch(p,b,s->patch);
+            if(s->valid&&!s->start&&s->near<5)s->until=now+5;
         }
         return 0;
     }
     if(s->near&&s->until)s->start=now-1;
     s->near=0;
-    if(now<=s->until){
-        if(!follow(s,p)){s->until=0;return 0;}
-        for(int i=0;i<n;i++)if(overlap(s->box,faces[i],18)){s->until=0;return 0;}
-        if(now==s->start+3&&eye(p,s->box))s->until=s->start+9;
-        *out=s->box;return 2;
+    if(s->locked){
+        if(!s->valid||++s->miss>24)return 0;
+        int z[49],d=0;
+        if(!patch(p,s->box,z)){s->until=0;s->contrast=-1;return 0;}
+        for(int k=0;k<49;k++)d+=__builtin_abs(z[k]-s->patch[k]);
+        Face5 save=s->box;
+        if(s->miss>9||s->contrast==-1){
+            /* 长短遮挡统一处理，纹理重现时只做一次精搜。 */
+            if(s->contrast!=-1||s->tries)return 0;
+            s->tries=1;
+            if(!recover(s,p)){s->valid=0;return 0;}
+            s->miss=5;
+        }else if(d>7203){
+            if(s->contrast==2 && s->miss%3)return 0;
+            if(!follow(s,p)){s->contrast=2;return 0;}
+        }else if(!d && !s->contrast){
+            if(now>s->until)return 0;
+            if(now==s->start+3&&eye(p,s->box))s->until=s->start+9;
+        }
+        for(int i=0;i<n;i++)if(overlap(s->box,faces[i],18)){s->box=save;return 0;}
+        if(d||s->contrast)s->contrast=1;
+        *out=smooth_box(s,s->box);return 2;
     }
-    if(s->locked)return 0;
     Face5 b;int hit=0;
     if(s->probe){
         s->probe=0;
@@ -156,10 +298,15 @@ int af5_step(Af5 *s,const u8 *p,int x,int y,const Face5 *faces,int n,const Face5
         int w=now==12?40:now==18?56:80;
         if(now!=24||s->attempt){
             int q=af5_heat(s,p,x,y,w,&b);
-            if(inside(b)&&__builtin_abs(b.x+w/2-x)*20<=13*w&&__builtin_abs(b.y+w/2-y)*20<=13*w&&(q&255)>=110){
+            int gate=s->armed?100:110; /* 滞回：武装后降门防翻转 */
+            if(inside(b)&&__builtin_abs(b.x+w/2-x)*20<=13*w&&__builtin_abs(b.y+w/2-y)*20<=13*w&&
+               ((q&255)>=gate||((q&255)>=85&&(q>>8)>=92)||((q&255)>=90&&s->attempt))){
                 int agree=s->attempt&&100*(sq(b.x+w/2-s->prev.x-s->prev.w/2)+sq(b.y+w/2-s->prev.y-s->prev.h/2))<=9*sq(s->prev.w);
                 s->attempt=1;s->prev=b;
-                if((q&255)>=120&&(q>>8)>=92&&skin(p,b)){
+                if((q&255)>=110)s->armed=1;
+                /* 眼层救回/低分捞回：脸分弱但眼分强或二次一致时走探针复核，误捞代价披露。 */
+                if(((q&255)>=120||((q&255)>=85&&(q>>8)>=92)||((q&255)>=90&&agree))&&(q>>8)>=92&&skin(p,b)
+                   &&(!s->verify||s->verify(p,b))){
                     int eyes=eye(p,b);
                     if(agree&&(q&255)>=135&&(q>>8)>=105&&eyes==2)hit=1;
                     else if(eyes&&!s->used&&patch(p,b,s->check)){
@@ -172,6 +319,7 @@ int af5_step(Af5 *s,const u8 *p,int x,int y,const Face5 *faces,int n,const Face5
     }
     if(!hit)return 0;
     s->locked=now;s->probe=0;s->box=b;s->start=now;
-    if(patch(p,b,s->patch))s->until=now+4;
+    s->valid=patch(p,b,s->patch);
+    if(s->valid)s->until=now+4;
     *out=b;return hit;
 }
