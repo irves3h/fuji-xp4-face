@@ -32,7 +32,32 @@ void sk_heat(const SkConfig*c,const u8*gray,u8*out,u8*scratch){
     const SkLayer*d=c->layers+l;
     int co=d->co, step=d->stride, side=n/step, off=(int)d->offset;
     int cap=(l==c->nlayers-1)?255:96;
-    if(d->k==1){
+    if(d->k==1&&(co&3)==0){
+      /* v2通道分组:4输出通道共享输入载入;
+         v4:内层smlad四宽dot4。整数结合律
+         保证与逐通道版逐位等价。 */
+      for(int j=side*side-1;j>=0;j--){
+        const u8*in=x+j*ci;
+        for(int o=0;o<co;o+=4){
+          int v0=c->bias[off+o],v1=c->bias[off+o+1],
+              v2=c->bias[off+o+2],v3=c->bias[off+o+3],k=0;
+          const i8*w0=c->weights+d->start+ci*o;
+          for(;k+4<=ci;k+=4){
+            v0=dot4(in+k,w0+k,v0);
+            v1=dot4(in+k,w0+ci+k,v1);
+            v2=dot4(in+k,w0+2*ci+k,v2);
+            v3=dot4(in+k,w0+3*ci+k,v3);
+          }
+          for(;k<ci;k++){int a=in[k];
+            v0+=a*w0[k];v1+=a*w0[ci+k];
+            v2+=a*w0[2*ci+k];v3+=a*w0[3*ci+k];}
+          dest[j*co+o]=act(c,v0,off+o,cap);
+          dest[j*co+o+1]=act(c,v1,off+o+1,cap);
+          dest[j*co+o+2]=act(c,v2,off+o+2,cap);
+          dest[j*co+o+3]=act(c,v3,off+o+3,cap);
+        }
+      }
+    }else if(d->k==1){
       for(int j=side*side-1;j>=0;j--){
         const u8*in=x+j*ci;
         for(int o=0;o<co;o++){

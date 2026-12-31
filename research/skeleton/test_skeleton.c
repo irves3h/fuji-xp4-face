@@ -14,3 +14,5 @@ int main(void){
  sk_patrol_score(&c,&p,120); if(!sk_patrol_score(&c,&p,120))return 3;
  printf("PASS skeleton validate/heat/patrol\n"); return 0;
 }
+/* 等价:分组路径与朴素逐通道对照在
+   test_equiv.c 独立跑(200随机输入) */
