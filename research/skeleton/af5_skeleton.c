@@ -37,7 +37,7 @@ void sk_heat(const SkConfig*c,const u8*gray,u8*out,u8*scratch){
          v4:内层smlad四宽dot4。整数结合律
          保证与逐通道版逐位等价。 */
       for(int j=side*side-1;j>=0;j--){
-        const u8*in=x+j*ci;
+        const u8*in=x+((j/side)*step*n+(j%side)*step)*ci;
         for(int o=0;o<co;o+=4){
           int v0=c->bias[off+o],v1=c->bias[off+o+1],
               v2=c->bias[off+o+2],v3=c->bias[off+o+3],k=0;
@@ -59,7 +59,7 @@ void sk_heat(const SkConfig*c,const u8*gray,u8*out,u8*scratch){
       }
     }else if(d->k==1){
       for(int j=side*side-1;j>=0;j--){
-        const u8*in=x+j*ci;
+        const u8*in=x+((j/side)*step*n+(j%side)*step)*ci;
         for(int o=0;o<co;o++){
           const i8*w=c->weights+d->start+ci*o;
           int v=c->bias[off+o],k=0;
@@ -69,16 +69,38 @@ void sk_heat(const SkConfig*c,const u8*gray,u8*out,u8*scratch){
         }
       }
     }else{
+      /* 3x3:dw 或 ci==1 走主线快速路径(内区三行展开
+         免逐tap越界判断,同主线heat.inc);普通3x3
+         多输入通道全通道求和,权重布局[o][ci][9]。 */
       for(int y=0;y<side;y++)for(int ix=0;ix<side;ix++){
         int y0=y*step-1,x0=ix*step-1;
+        if((d->dw||ci==1)&&(unsigned)x0<(unsigned)(n-2)
+           &&(unsigned)y0<(unsigned)(n-2)){
+          const u8*r0=x+(y0*n+x0)*ci,*r1=r0+n*ci,*r2=r1+n*ci;
+          const i8*w=c->weights+d->start;
+          int dc=d->dw?1:0;
+          for(int o=0,ch=0;o<co;o++,ch+=dc,w+=9){
+            int v=c->bias[off+o];
+            v+=w[0]*r0[ch]+w[1]*r0[ch+ci]+w[2]*r0[ch+2*ci];
+            v+=w[3]*r1[ch]+w[4]*r1[ch+ci]+w[5]*r1[ch+2*ci];
+            v+=w[6]*r2[ch]+w[7]*r2[ch+ci]+w[8]*r2[ch+2*ci];
+            dest[(y*side+ix)*co+o]=act(c,v,off+o,cap);
+          }
+          continue;
+        }
         for(int o=0;o<co;o++){
-          const i8*w=c->weights+d->start+o*9;
-          int v=c->bias[off+o], ch=d->dw?o:0;
-          for(int yy=0;yy<3;yy++)for(int xx=0;xx<3;xx++){
-            int sy=y0+yy,sx=x0+xx;
-            int val=((unsigned)sy<(unsigned)n&&(unsigned)sx<(unsigned)n)?
-              x[(sy*n+sx)*ci+ch]:(l==0?128:0);
-            v+=w[yy*3+xx]*val;
+          int v=c->bias[off+o];
+          int nch=d->dw?1:ci;
+          for(int ch0=0;ch0<nch;ch0++){
+            int ch=d->dw?o:ch0;
+            const i8*w=c->weights+d->start
+              +(d->dw?o*9:(o*ci+ch0)*9);
+            for(int yy=0;yy<3;yy++)for(int xx=0;xx<3;xx++){
+              int sy=y0+yy,sx=x0+xx;
+              int val=((unsigned)sy<(unsigned)n&&(unsigned)sx<(unsigned)n)?
+                x[(sy*n+sx)*ci+ch]:(l==0?128:0);
+              v+=w[yy*3+xx]*val;
+            }
           }
           dest[(y*side+ix)*co+o]=act(c,v,off+o,cap);
         }
@@ -116,7 +138,8 @@ int sk_validate(const SkConfig*c){
     if(out>maxout)maxout=out;
     ci=d->co;n=side;
   }
-  if(c->channels&&c->channels!=ci)return -7;
+  if(c->channels<1||c->channels!=ci)return -7;
+  if(n!=10)return -9; /* 输出固定10x10xchannels */
   if(c->scratch_half<maxout)return -8;
   return 0;
 }

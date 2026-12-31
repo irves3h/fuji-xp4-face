@@ -38,7 +38,9 @@ typedef struct {
 } SkState;
 
 void sk_reset(SkState *s);
-/* 热图推理：gray win*win -> out 10x10xchannels */
+/* 热图推理：gray win*win -> out 恰 100*channels 字节
+   (10x10xchannels);scratch 须 >=2*scratch_half。
+   调用前须 sk_validate()==0,否则输出尺寸不保证。 */
 void sk_heat(const SkConfig *c, const u8 *gray, u8 *out, u8 *scratch);
 /* 模板距离：部分和剪枝，>=best 提前停 */
 int sk_tmpl_dist(const u8 *patch, const short *tmpl, int best);
